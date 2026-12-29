@@ -11,17 +11,32 @@
  ***********************************************************/
 
 #include "dlio/odom.h"
+#include <csignal>
+
+namespace {
+volatile std::sig_atomic_t stop_requested = 0;
+void request_stop(int) { stop_requested = 1; }
+}  // namespace
 
 int main(int argc, char** argv) {
 
-  rclcpp::init(argc, argv);
-  auto node = std::make_shared<dlio::OdomNode>();
-  rclcpp::executors::MultiThreadedExecutor executor;
-  executor.add_node(node);
-  executor.spin();
-
+  // Leave the ROS context alive until callbacks and submap workers have drained.
+  std::signal(SIGINT, request_stop);
+  std::signal(SIGTERM, request_stop);
+  rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  {
+    auto node = std::make_shared<dlio::OdomNode>();
+    rclcpp::executors::MultiThreadedExecutor executor;
+    auto timer = node->create_wall_timer(std::chrono::milliseconds(25), [&] {
+      if (stop_requested) {
+        node->requestStop();
+        executor.cancel();
+      }
+    });
+    executor.add_node(node);
+    executor.spin();
+    executor.remove_node(node);
+  }
   rclcpp::shutdown();
-
   return 0;
-
 }

@@ -46,6 +46,7 @@ public:
   ~OdomNode();
 
   void start();
+  void requestStop() { stopping.store(true); }
 
 private:
 
@@ -143,10 +144,6 @@ private:
   std::atomic<int> deskew_size;
 
   // Threads
-  std::thread publish_thread;
-  std::thread publish_keyframe_thread;
-  std::thread metrics_thread;
-  std::thread debug_thread;
 
   // Trajectory
   std::vector<std::pair<Eigen::Vector3f, Eigen::Quaternionf>> trajectory;
@@ -333,6 +330,8 @@ private:
 
   bool densemap_filtered_;
   bool wait_until_move_;
+  bool on_demand_ = false;
+  std::atomic<bool> stopping{false};
 
   double crop_size_;
 

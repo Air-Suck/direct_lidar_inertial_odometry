@@ -94,7 +94,7 @@ dlio::OdomNode::OdomNode() : Node("dlio_odom_node") {
 
   this->first_scan_stamp = 0.;
   this->elapsed_time = 0.;
-  this->length_traversed;
+  this->length_traversed = 0.;
 
   this->convex_hull.setDimension(3);
   this->concave_hull.setDimension(3);
@@ -175,7 +175,10 @@ dlio::OdomNode::OdomNode() : Node("dlio_odom_node") {
 
 }
 
-dlio::OdomNode::~OdomNode() {}
+dlio::OdomNode::~OdomNode() {
+  requestStop();
+  if (submap_future.valid()) submap_future.wait();
+}
 
 void dlio::OdomNode::getParams() {
 
@@ -187,6 +190,8 @@ void dlio::OdomNode::getParams() {
   dlio::declare_param(this, "frames/baselink", this->baselink_frame, "base_link");
   dlio::declare_param(this, "frames/lidar", this->lidar_frame, "lidar");
   dlio::declare_param(this, "frames/imu", this->imu_frame, "imu");
+
+  dlio::declare_param(this, "publish/onDemand", this->on_demand_, false);
 
   // Deskew Flag
   dlio::declare_param(this, "pointcloud/deskew", this->deskew_, true);
@@ -319,30 +324,33 @@ void dlio::OdomNode::start() {
 
 void dlio::OdomNode::publishPose() {
 
-  // nav_msgs::msg::Odometry
-  this->odom_ros.header.stamp = this->imu_stamp;
-  this->odom_ros.header.frame_id = this->odom_frame;
-  this->odom_ros.child_frame_id = this->baselink_frame;
+  if (!on_demand_ || odom_pub->get_subscription_count()) {
+    // nav_msgs::msg::Odometry
+    this->odom_ros.header.stamp = this->imu_stamp;
+    this->odom_ros.header.frame_id = this->odom_frame;
+    this->odom_ros.child_frame_id = this->baselink_frame;
 
-  this->odom_ros.pose.pose.position.x = this->state.p[0];
-  this->odom_ros.pose.pose.position.y = this->state.p[1];
-  this->odom_ros.pose.pose.position.z = this->state.p[2];
+    this->odom_ros.pose.pose.position.x = this->state.p[0];
+    this->odom_ros.pose.pose.position.y = this->state.p[1];
+    this->odom_ros.pose.pose.position.z = this->state.p[2];
 
-  this->odom_ros.pose.pose.orientation.w = this->state.q.w();
-  this->odom_ros.pose.pose.orientation.x = this->state.q.x();
-  this->odom_ros.pose.pose.orientation.y = this->state.q.y();
-  this->odom_ros.pose.pose.orientation.z = this->state.q.z();
+    this->odom_ros.pose.pose.orientation.w = this->state.q.w();
+    this->odom_ros.pose.pose.orientation.x = this->state.q.x();
+    this->odom_ros.pose.pose.orientation.y = this->state.q.y();
+    this->odom_ros.pose.pose.orientation.z = this->state.q.z();
 
-  this->odom_ros.twist.twist.linear.x = this->state.v.lin.w[0];
-  this->odom_ros.twist.twist.linear.y = this->state.v.lin.w[1];
-  this->odom_ros.twist.twist.linear.z = this->state.v.lin.w[2];
+    this->odom_ros.twist.twist.linear.x = this->state.v.lin.w[0];
+    this->odom_ros.twist.twist.linear.y = this->state.v.lin.w[1];
+    this->odom_ros.twist.twist.linear.z = this->state.v.lin.w[2];
 
-  this->odom_ros.twist.twist.angular.x = this->state.v.ang.b[0];
-  this->odom_ros.twist.twist.angular.y = this->state.v.ang.b[1];
-  this->odom_ros.twist.twist.angular.z = this->state.v.ang.b[2];
+    this->odom_ros.twist.twist.angular.x = this->state.v.ang.b[0];
+    this->odom_ros.twist.twist.angular.y = this->state.v.ang.b[1];
+    this->odom_ros.twist.twist.angular.z = this->state.v.ang.b[2];
 
-  this->odom_pub->publish(this->odom_ros);
+    this->odom_pub->publish(this->odom_ros);
+  }
 
+  if (on_demand_ && !pose_pub->get_subscription_count()) return;
   // geometry_msgs::msg::PoseStamped
   this->pose_ros.header.stamp = this->imu_stamp;
   this->pose_ros.header.frame_id = this->odom_frame;
@@ -361,26 +369,36 @@ void dlio::OdomNode::publishPose() {
 }
 
 void dlio::OdomNode::publishToROS(pcl::PointCloud<PointType>::ConstPtr published_cloud, Eigen::Matrix4f T_cloud) {
-  this->publishCloud(published_cloud, T_cloud);
+  if (!on_demand_ || deskewed_pub->get_subscription_count()) {
+    this->publishCloud(published_cloud, T_cloud);
+  }
 
-  // nav_msgs::msg::Path
-  this->path_ros.header.stamp = this->imu_stamp;
-  this->path_ros.header.frame_id = this->odom_frame;
+  if (!on_demand_ || path_pub->get_subscription_count()) {
+    // nav_msgs::msg::Path
+    this->path_ros.header.stamp = this->imu_stamp;
+    this->path_ros.header.frame_id = this->odom_frame;
 
-  geometry_msgs::msg::PoseStamped p;
-  p.header.stamp = this->imu_stamp;
-  p.header.frame_id = this->odom_frame;
-  p.pose.position.x = this->state.p[0];
-  p.pose.position.y = this->state.p[1];
-  p.pose.position.z = this->state.p[2];
-  p.pose.orientation.w = this->state.q.w();
-  p.pose.orientation.x = this->state.q.x();
-  p.pose.orientation.y = this->state.q.y();
-  p.pose.orientation.z = this->state.q.z();
+    geometry_msgs::msg::PoseStamped p;
+    p.header.stamp = this->imu_stamp;
+    p.header.frame_id = this->odom_frame;
+    p.pose.position.x = this->state.p[0];
+    p.pose.position.y = this->state.p[1];
+    p.pose.position.z = this->state.p[2];
+    p.pose.orientation.w = this->state.q.w();
+    p.pose.orientation.x = this->state.q.x();
+    p.pose.orientation.y = this->state.q.y();
+    p.pose.orientation.z = this->state.q.z();
 
-  this->path_ros.poses.push_back(p);
-  this->path_pub->publish(this->path_ros);
+    if (on_demand_ && path_ros.poses.size() >= 4096) {
+      path_ros.poses.erase(path_ros.poses.begin(), path_ros.poses.begin() + 1024);
+    }
+    this->path_ros.poses.push_back(p);
+    this->path_pub->publish(this->path_ros);
+  } else {
+    this->path_ros.poses.clear();
+  }
 
+  if (on_demand_ && !this->count_subscribers("/tf")) return;
   // transform: odom to baselink
   geometry_msgs::msg::TransformStamped transformStamped;
 
@@ -456,22 +474,27 @@ void dlio::OdomNode::publishCloud(pcl::PointCloud<PointType>::ConstPtr published
 
 void dlio::OdomNode::publishKeyframe(std::pair<std::pair<Eigen::Vector3f, Eigen::Quaternionf>, pcl::PointCloud<PointType>::ConstPtr> kf, rclcpp::Time timestamp) {
 
-  // Push back
-  geometry_msgs::msg::Pose p;
-  p.position.x = kf.first.first[0];
-  p.position.y = kf.first.first[1];
-  p.position.z = kf.first.first[2];
-  p.orientation.w = kf.first.second.w();
-  p.orientation.x = kf.first.second.x();
-  p.orientation.y = kf.first.second.y();
-  p.orientation.z = kf.first.second.z();
-  this->kf_pose_ros.poses.push_back(p);
+  if (!on_demand_ || kf_pose_pub->get_subscription_count()) {
+    // Push back
+    geometry_msgs::msg::Pose p;
+    p.position.x = kf.first.first[0];
+    p.position.y = kf.first.first[1];
+    p.position.z = kf.first.first[2];
+    p.orientation.w = kf.first.second.w();
+    p.orientation.x = kf.first.second.x();
+    p.orientation.y = kf.first.second.y();
+    p.orientation.z = kf.first.second.z();
+    this->kf_pose_ros.poses.push_back(p);
 
-  // Publish
-  this->kf_pose_ros.header.stamp = timestamp;
-  this->kf_pose_ros.header.frame_id = this->odom_frame;
-  this->kf_pose_pub->publish(this->kf_pose_ros);
+    // Publish
+    this->kf_pose_ros.header.stamp = timestamp;
+    this->kf_pose_ros.header.frame_id = this->odom_frame;
+    this->kf_pose_pub->publish(this->kf_pose_ros);
+  } else {
+    this->kf_pose_ros.poses.clear();
+  }
 
+  if (on_demand_ && !kf_cloud_pub->get_subscription_count()) return;
   // publish keyframe scan for map
   if (this->vf_use_) {
     if (kf.second->points.size() == kf.second->width * kf.second->height) {
@@ -538,6 +561,7 @@ void dlio::OdomNode::preprocessPoints() {
   if (this->deskew_) {
 
     this->deskewPointcloud();
+    if (stopping) return;
 
     if (!this->first_valid_scan) {
       return;
@@ -694,6 +718,7 @@ void dlio::OdomNode::deskewPointcloud() {
 
   // if there are no frames between the start and end of the sweep
   // that probably means that there's a sync issue
+  if (stopping) return;
   if (frames.size() != timestamps.size()) {
     RCLCPP_FATAL(this->get_logger(),"Bad time sync between LiDAR and IMU!");
 
@@ -776,6 +801,7 @@ void dlio::OdomNode::callbackPointCloud(const sensor_msgs::msg::PointCloud2::Sha
 
   // Preprocess points
   this->preprocessPoints();
+  if (stopping) return;
 
   if (!this->first_valid_scan) {
     return;
@@ -787,8 +813,7 @@ void dlio::OdomNode::callbackPointCloud(const sensor_msgs::msg::PointCloud2::Sha
   }
 
   // Compute Metrics
-  this->metrics_thread = std::thread( &dlio::OdomNode::computeMetrics, this );
-  this->metrics_thread.detach();
+  this->computeMetrics();
 
   // Set Adaptive Parameters
   if (this->adaptive_params_) {
@@ -826,11 +851,13 @@ void dlio::OdomNode::callbackPointCloud(const sensor_msgs::msg::PointCloud2::Sha
     this->submap_build_cv.notify_one();
   }
 
-  // Update trajectory
-  this->trajectory.push_back( std::make_pair(this->state.p, this->state.q) );
+  if (!on_demand_ || wait_until_move_) {
+    // Update trajectory
+    this->trajectory.push_back( std::make_pair(this->state.p, this->state.q) );
+  }
 
   // Update time stamps
-  this->lidar_rates.push_back( 1. / (this->scan_stamp - this->prev_scan_stamp) );
+  if (!on_demand_ || wait_until_move_) this->lidar_rates.push_back( 1. / (this->scan_stamp - this->prev_scan_stamp) );
   this->prev_scan_stamp = this->scan_stamp;
   this->elapsed_time = this->scan_stamp - this->first_scan_stamp;
 
@@ -841,16 +868,16 @@ void dlio::OdomNode::callbackPointCloud(const sensor_msgs::msg::PointCloud2::Sha
   } else {
     published_cloud = this->deskewed_scan;
   }
-  this->publish_thread = std::thread( &dlio::OdomNode::publishToROS, this, published_cloud, this->T_corr );
-  this->publish_thread.detach();
+  this->publishToROS(published_cloud, this->T_corr);
 
-  // Update some statistics
-  this->comp_times.push_back(this->now().seconds() - then);
-  this->gicp_hasConverged = this->gicp.hasConverged();
+  if (!on_demand_ || wait_until_move_) {
+    // Update some statistics
+    this->comp_times.push_back(this->now().seconds() - then);
+    this->gicp_hasConverged = this->gicp.hasConverged();
 
-  // Debug statements and publish custom DLIO message
-  this->debug_thread = std::thread( &dlio::OdomNode::debug, this );
-  this->debug_thread.detach();
+    // Debug statements and publish custom DLIO message
+    this->debug();
+  }
 
   this->geo.first_opt_done = true;
 
@@ -972,7 +999,7 @@ void dlio::OdomNode::callbackImu(const sensor_msgs::msg::Imu::SharedPtr imu_raw)
 
     double dt = imu_stamp_secs - this->prev_imu_stamp;
     if (dt == 0) { dt = 1.0/200.0; }
-    this->imu_rates.push_back( 1./dt );
+    if (!on_demand_ || wait_until_move_) this->imu_rates.push_back( 1./dt );
 
     // Apply the calibrated bias to the new IMU measurements
     this->imu_meas.stamp = imu_stamp_secs;
@@ -1042,10 +1069,11 @@ bool dlio::OdomNode::imuMeasFromTimeRange(double start_time, double end_time,
                                           boost::circular_buffer<ImuMeas>::reverse_iterator& begin_imu_it,
                                           boost::circular_buffer<ImuMeas>::reverse_iterator& end_imu_it) {
 
-  if (this->imu_buffer.empty() || this->imu_buffer.front().stamp < end_time) {
-    // Wait for the latest IMU data
-    std::unique_lock<decltype(this->mtx_imu)> lock(this->mtx_imu);
-    this->cv_imu_stamp.wait(lock, [this, &end_time]{ return this->imu_buffer.front().stamp >= end_time; });
+  // A stopped sensor cannot signal this condition during executor teardown.
+  std::unique_lock<decltype(this->mtx_imu)> lock(this->mtx_imu);
+  while (this->imu_buffer.empty() || this->imu_buffer.front().stamp < end_time) {
+    if (stopping || !rclcpp::ok()) return false;
+    this->cv_imu_stamp.wait_for(lock, std::chrono::milliseconds(50));
   }
 
   auto imu_it = this->imu_buffer.begin();
@@ -1422,7 +1450,8 @@ void dlio::OdomNode::computeSpaciousness() {
   // compute range of points
   std::vector<float> ds;
 
-  for (int i = 0; i <= this->original_scan->points.size(); i++) {
+  if (this->original_scan->empty()) return;
+  for (size_t i = 0; i < this->original_scan->points.size(); i++) {
     float d = std::sqrt(pow(this->original_scan->points[i].x, 2) +
                         pow(this->original_scan->points[i].y, 2));
     ds.push_back(d);
@@ -1785,8 +1814,7 @@ void dlio::OdomNode::buildKeyframesAndSubmap(State vehicle_state) {
     this->keyframes[i].second = transformed_keyframe;
     this->keyframe_normals[i] = transformed_covariances;
 
-    this->publish_keyframe_thread = std::thread( &dlio::OdomNode::publishKeyframe, this, this->keyframes[i], this->keyframe_timestamps[i] );
-    this->publish_keyframe_thread.detach();
+    this->publishKeyframe(this->keyframes[i], this->keyframe_timestamps[i]);
   }
 
   lock.unlock();
@@ -1799,7 +1827,9 @@ void dlio::OdomNode::buildKeyframesAndSubmap(State vehicle_state) {
 
 void dlio::OdomNode::pauseSubmapBuildIfNeeded() {
   std::unique_lock<decltype(this->main_loop_running_mutex)> lock(this->main_loop_running_mutex);
-  this->submap_build_cv.wait(lock, [this]{ return !this->main_loop_running; });
+  while (this->main_loop_running && !stopping && rclcpp::ok()) {
+    this->submap_build_cv.wait_for(lock, std::chrono::milliseconds(50));
+  }
 }
 
 void dlio::OdomNode::debug() {
